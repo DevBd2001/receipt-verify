@@ -1,0 +1,26 @@
+name: Nightly import
+on:
+  schedule:
+    - cron: "10 18 * * *"   # রাত ১২:১০ (বাংলাদেশ)
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "তারিখ YYYY-MM-DD (ফাঁকা = গতকাল)"
+        required: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python import_reports.py
+        env:
+          CNF_USER: ${{ secrets.CNF_USER }}
+          CNF_PASS: ${{ secrets.CNF_PASS }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
+          REPORT_DATE: ${{ inputs.date }}
