@@ -1,4 +1,4 @@
-"""প্রতি রাতে আগের দিনের রিপোর্ট (সব User) Google Sheet-এ আনে।"""
+"""প্রতি রাতে আগের দিনের রিপোর্ট (সব User x সব Section) Google Sheet-এ আনে।"""
 import json, os, sys, time
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 
 BASE = "http://122.152.50.54:81/cnf_final/final/cms/admin/"
 FORM_URL = BASE + "?app=cnf-DetailsReport&action=_new"
-PRINT_URL = BASE + "?app=cnf-DetailsReport&action=_print"
+PRINT_URL = BASE
 COLUMNS = ["SL", "M.R No", "C&F Name", "AIN", "Importer Name", "BIN",
            "Time", "QTY", "Per Amount", "Amount"]
 HEADER = ["Date", "User", "Section"] + COLUMNS[1:]
@@ -48,9 +48,9 @@ def login(session, username, password):
     log("লগইন রিকোয়েস্ট সম্পন্ন।")
 
 
-def user_options(doc):
-    """select#username থেকে (id_value, label_text) তালিকা ফেরত দেয়।"""
-    select = doc.select_one("select#username") or doc.select_one("select[name*=user]")
+def select_options(doc, select_id, name_hint):
+    """<select> থেকে (value, label) তালিকা ফেরত দেয়।"""
+    select = doc.select_one(f"select#{select_id}") or doc.select_one(f"select[name*={name_hint}]")
     if not select:
         return []
     result = []
@@ -61,20 +61,6 @@ def user_options(doc):
             continue
         result.append((val, label or val))
     return result
-
-
-def default_section(doc):
-    select = doc.select_one("select#Section") or doc.select_one("select[name*=section]")
-    if not select:
-        return ""
-    selected = select.select_one("option[selected]")
-    if selected:
-        return " ".join(selected.get_text(" ", strip=True).split())
-    for opt in select.select("option"):
-        val = (opt.get("value") or "").strip()
-        if val and not val.lower().startswith("select"):
-            return " ".join(opt.get_text(" ", strip=True).split())
-    return ""
 
 
 def clean(cell):
@@ -122,52 +108,54 @@ def main():
     session = requests.Session()
     login(session, os.environ["CNF_USER"], os.environ["CNF_PASS"])
 
-    log("User তালিকা আনা হচ্ছে...")
+    log("User এবং Section তালিকা আনা হচ্ছে...")
     form = soup_of(session.get(FORM_URL, timeout=30))
-    users = user_options(form)
-    section_label = default_section(form)
-    if not users:
-        sys.exit("User তালিকা পাওয়া যায়নি (লগইন ব্যর্থ হতে পারে!)")
-    log(f"পাওয়া গেছে: {len(users)} জন User (Section: {section_label or 'N/A'})")
+    users = select_options(form, "username", "user")
+    sections = select_options(form, "Section", "section")
+    if not users or not sections:
+        sys.exit("User/Section তালিকা পাওয়া যায়নি (লগইন ব্যর্থ হতে পারে!)")
+    log(f"পাওয়া গেছে: {len(users)} জন User, {len(sections)} টি Section")
 
     sheet = open_sheet()
     seen = {tuple(r[:4]) for r in sheet.get_all_values()[1:]}
     log(f"সিটে আগে থেকেই আছে: {len(seen)} টি সারি")
 
     total_new, failed = 0, []
-    for idx, (user_id, user_label) in enumerate(users, 1):
-        try:
-            resp = session.get(PRINT_URL, timeout=20, params={
-                "app": "cnf-DetailsReport",
-                "action": "_print",
-                "id": user_id,
-                "fdate": day,
-                "tdate": day,
-            })
-            doc = soup_of(resp)
-            rows = parse_report(doc)
-            if rows is None:
-                raise ValueError("রিপোর্ট টেবিল নেই")
-        except (requests.RequestException, ValueError) as error:
-            failed.append(f"{user_label} (id={user_id}): {error}")
-            log(f"[{idx}/{len(users)}] ❌ {user_label} (id={user_id}): {error}")
-            continue
-
+    for u_idx, (user_id, user_label) in enumerate(users, 1):
         user_rows = []
-        for row in rows:
-            values = [day, user_label, section_label] + [row.get(c, "") for c in COLUMNS[1:]]
-            key = tuple(values[:4])
-            if key not in seen:
-                seen.add(key)
-                user_rows.append(values)
+        for sec_val, sec_label in sections:
+            try:
+                resp = session.get(PRINT_URL, timeout=20, params={
+                    "app": "cnf-DetailsReport",
+                    "action": "_print",
+                    "id": user_id,
+                    "fdate": day,
+                    "tdate": day,
+                    "username": user_label,
+                    "Section": sec_val,
+                })
+                doc = soup_of(resp)
+                rows = parse_report(doc)
+                if rows is None:
+                    raise ValueError("রিপোর্ট টেবিল নেই")
+            except (requests.RequestException, ValueError) as error:
+                failed.append(f"{user_label} / {sec_label}: {error}")
+                continue
+
+            for row in rows:
+                values = [day, user_label, sec_label] + [row.get(c, "") for c in COLUMNS[1:]]
+                key = tuple(values[:4])
+                if key not in seen:
+                    seen.add(key)
+                    user_rows.append(values)
+            time.sleep(0.15)
 
         if user_rows:
             sheet.append_rows(user_rows, value_input_option="RAW")
             total_new += len(user_rows)
-            log(f"[{idx}/{len(users)}] ✅ {user_label}: +{len(user_rows)} সারি সেভ হয়েছে (মোট: {total_new})")
+            log(f"[{u_idx}/{len(users)}] ✅ {user_label}: +{len(user_rows)} সারি সেভ হয়েছে (মোট: {total_new})")
         else:
-            log(f"[{idx}/{len(users)}] ➖ {user_label}: নতুন সারি নেই")
-        time.sleep(0.2)
+            log(f"[{u_idx}/{len(users)}] ➖ {user_label}: নতুন সারি নেই")
 
     log(f"শেষ! {day}: মোট {total_new} টি নতুন সারি, {len(failed)} টি ব্যর্থ")
     if failed:
