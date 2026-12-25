@@ -1,4 +1,4 @@
-"""প্রতি রাতে আগের দিনের রিপোর্ট (সব User x সব Section) Google Sheet-এ আনে।"""
+"""প্রতি রাতে আগের দিনের রিপোর্ট (সব User) Google Sheet-এ আনে।"""
 import json, os, sys, time
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
@@ -9,10 +9,14 @@ from bs4 import BeautifulSoup
 
 BASE = "http://122.152.50.54:81/cnf_final/final/cms/admin/"
 FORM_URL = BASE + "?app=cnf-DetailsReport&action=_new"
-REPORT_URL = BASE + "?app=cnf-DetailsReport&action=_pass"
+PRINT_URL = BASE + "?app=cnf-DetailsReport&action=_print"
 COLUMNS = ["SL", "M.R No", "C&F Name", "AIN", "Importer Name", "BIN",
            "Time", "QTY", "Per Amount", "Amount"]
 HEADER = ["Date", "User", "Section"] + COLUMNS[1:]
+
+
+def log(msg):
+    print(msg, flush=True)
 
 
 def soup_of(response):
@@ -21,11 +25,12 @@ def soup_of(response):
 
 
 def login(session, username, password):
-    page = session.get(FORM_URL, timeout=60)
+    log("লগইন পেজ খোলা হচ্ছে...")
+    page = session.get(FORM_URL, timeout=30)
     doc = soup_of(page)
     box = doc.select_one("input[type=password]")
     if box is None:
-        sys.exit("লগইন ফর্ম পাওয়া যায়নি")
+        sys.exit("লগইন ফর্ম পাওয়া যায়নি (হয়তো সাইটে ঢোকা যাচ্ছে না)")
     form = box.find_parent("form")
     data, user_field = {}, None
     for field in form.select("input[name]"):
@@ -37,13 +42,39 @@ def login(session, username, password):
             data[user_field] = username
         elif kind not in ("reset", "button", "checkbox", "radio"):
             data[field["name"]] = field.get("value", "")
+    log("লগইন করা হচ্ছে...")
     session.post(urljoin(page.url, form.get("action") or page.url),
-                 data=data, timeout=60).raise_for_status()
+                 data=data, timeout=30).raise_for_status()
+    log("লগইন রিকোয়েস্ট সম্পন্ন।")
 
 
-def options(doc, select_id):
-    found = [o.get("value", "") for o in doc.select(f"select#{select_id} option")]
-    return [v for v in found if v and not v.startswith("Select")]
+def user_options(doc):
+    """select#username থেকে (id_value, label_text) তালিকা ফেরত দেয়।"""
+    select = doc.select_one("select#username") or doc.select_one("select[name*=user]")
+    if not select:
+        return []
+    result = []
+    for opt in select.select("option"):
+        val = (opt.get("value") or "").strip()
+        label = " ".join(opt.get_text(" ", strip=True).split())
+        if not val or label.lower().startswith("select"):
+            continue
+        result.append((val, label or val))
+    return result
+
+
+def default_section(doc):
+    select = doc.select_one("select#Section") or doc.select_one("select[name*=section]")
+    if not select:
+        return ""
+    selected = select.select_one("option[selected]")
+    if selected:
+        return " ".join(selected.get_text(" ", strip=True).split())
+    for opt in select.select("option"):
+        val = (opt.get("value") or "").strip()
+        if val and not val.lower().startswith("select"):
+            return " ".join(opt.get_text(" ", strip=True).split())
+    return ""
 
 
 def clean(cell):
@@ -71,6 +102,7 @@ def parse_report(doc):
 
 def open_sheet():
     import gspread
+    log("Google Sheet-এর সাথে কানেক্ট করা হচ্ছে...")
     client = gspread.service_account_from_dict(
         json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT"]))
     book = client.open_by_key(os.environ["SHEET_ID"])
@@ -85,42 +117,62 @@ def open_sheet():
 def main():
     yesterday = datetime.now(ZoneInfo("Asia/Dhaka")).date() - timedelta(days=1)
     day = os.environ.get("REPORT_DATE") or yesterday.isoformat()
+    log(f"শুরু হচ্ছে! তারিখ: {day}")
 
     session = requests.Session()
     login(session, os.environ["CNF_USER"], os.environ["CNF_PASS"])
-    form = soup_of(session.get(FORM_URL, timeout=60))
-    users, sections = options(form, "username"), options(form, "Section")
-    if not users or not sections:
-        sys.exit("User/Section তালিকা পাওয়া যায়নি (লগইন ব্যর্থ?)")
+
+    log("User তালিকা আনা হচ্ছে...")
+    form = soup_of(session.get(FORM_URL, timeout=30))
+    users = user_options(form)
+    section_label = default_section(form)
+    if not users:
+        sys.exit("User তালিকা পাওয়া যায়নি (লগইন ব্যর্থ হতে পারে!)")
+    log(f"পাওয়া গেছে: {len(users)} জন User (Section: {section_label or 'N/A'})")
 
     sheet = open_sheet()
     seen = {tuple(r[:4]) for r in sheet.get_all_values()[1:]}
-    new_rows, failed = [], []
-    for user in users:
-        for section in sections:
-            try:
-                doc = soup_of(session.post(REPORT_URL, timeout=90, data={
-                    "data[fdate]": day, "data[tdate]": day,
-                    "data[username]": user, "data[Section]": section}))
-                rows = parse_report(doc)
-                if rows is None:
-                    raise ValueError("রিপোর্ট টেবিল নেই")
-            except (requests.RequestException, ValueError) as error:
-                failed.append(f"{user} / {section}: {error}")
-                continue
-            for row in rows:
-                values = [day, user, section] + [row.get(c, "") for c in COLUMNS[1:]]
-                key = tuple(values[:4])
-                if key not in seen:
-                    seen.add(key)
-                    new_rows.append(values)
-            time.sleep(0.5)
+    log(f"সিটে আগে থেকেই আছে: {len(seen)} টি সারি")
 
-    if new_rows:
-        sheet.append_rows(new_rows, value_input_option="RAW")
-    print(f"{day}: {len(new_rows)} টি নতুন সারি, {len(failed)} টি ব্যর্থ")
+    total_new, failed = 0, []
+    for idx, (user_id, user_label) in enumerate(users, 1):
+        try:
+            resp = session.get(PRINT_URL, timeout=20, params={
+                "app": "cnf-DetailsReport",
+                "action": "_print",
+                "id": user_id,
+                "fdate": day,
+                "tdate": day,
+            })
+            doc = soup_of(resp)
+            rows = parse_report(doc)
+            if rows is None:
+                raise ValueError("রিপোর্ট টেবিল নেই")
+        except (requests.RequestException, ValueError) as error:
+            failed.append(f"{user_label} (id={user_id}): {error}")
+            log(f"[{idx}/{len(users)}] ❌ {user_label} (id={user_id}): {error}")
+            continue
+
+        user_rows = []
+        for row in rows:
+            values = [day, user_label, section_label] + [row.get(c, "") for c in COLUMNS[1:]]
+            key = tuple(values[:4])
+            if key not in seen:
+                seen.add(key)
+                user_rows.append(values)
+
+        if user_rows:
+            sheet.append_rows(user_rows, value_input_option="RAW")
+            total_new += len(user_rows)
+            log(f"[{idx}/{len(users)}] ✅ {user_label}: +{len(user_rows)} সারি সেভ হয়েছে (মোট: {total_new})")
+        else:
+            log(f"[{idx}/{len(users)}] ➖ {user_label}: নতুন সারি নেই")
+        time.sleep(0.2)
+
+    log(f"শেষ! {day}: মোট {total_new} টি নতুন সারি, {len(failed)} টি ব্যর্থ")
     if failed:
-        print("\n".join(failed[:30]))
+        log("প্রথম কিছু ব্যর্থতার তালিকা:")
+        log("\n".join(failed[:20]))
         sys.exit(1)
 
 
