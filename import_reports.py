@@ -1,4 +1,3 @@
-"""প্রতি রাতে শুধু "nur"-এর গতকালের রিপোর্ট (সব Section) Google Sheet-এ আনে।"""
 import json, os, sys, time
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
@@ -7,7 +6,7 @@ from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
 
-BASE = os.environ["CNF_BASE"]  # পোর্টালের URL এখন Secret থেকে আসছে, কোডে লেখা নেই
+BASE = os.environ["CNF_BASE"]
 FORM_URL = BASE + "?app=cnf-DetailsReport&action=_new"
 PRINT_URL = BASE
 COLUMNS = ["SL", "M.R No", "C&F Name", "AIN", "Importer Name", "BIN",
