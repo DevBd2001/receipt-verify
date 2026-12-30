@@ -21,6 +21,7 @@ jobs:
         env:
           CNF_USER: ${{ secrets.CNF_USER }}
           CNF_PASS: ${{ secrets.CNF_PASS }}
+          CNF_BASE: ${{ secrets.CNF_BASE }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
           REPORT_DATE: ${{ inputs.date }}
