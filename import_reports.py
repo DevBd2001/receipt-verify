@@ -1,4 +1,4 @@
-"""প্রতি রাতে আগের দিনের রিপোর্ট (সব User x সব Section) Google Sheet-এ আনে।"""
+"""প্রতি রাতে শুধু "nur"-এর গতকালের রিপোর্ট (সব Section) Google Sheet-এ আনে।"""
 import json, os, sys, time
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
 
-BASE = "http://122.152.50.54:81/cnf_final/final/cms/admin/"
+BASE = os.environ["CNF_BASE"]  # পোর্টালের URL এখন Secret থেকে আসছে, কোডে লেখা নেই
 FORM_URL = BASE + "?app=cnf-DetailsReport&action=_new"
 PRINT_URL = BASE
 COLUMNS = ["SL", "M.R No", "C&F Name", "AIN", "Importer Name", "BIN",
@@ -125,12 +125,15 @@ def open_sheet():
 def main():
     yesterday = datetime.now(ZoneInfo("Asia/Dhaka")).date() - timedelta(days=1)
     day = os.environ.get("REPORT_DATE") or yesterday.isoformat()
+
+    # ONLY_USERS workflow ফাইলের env: অংশে ম্যানুয়ালি সেট করতে হবে (যেমন: ONLY_USERS: nur)
     only_users = {
         u.strip().lower()
         for u in os.environ.get("ONLY_USERS", "").split(",")
         if u.strip()
     }
-    log(f"শুরু হচ্ছে! তারিখ: {day}")
+
+    log(f"শুরু হচ্ছে! তারিখ: {day}" + (f", স্কোপ: {', '.join(only_users)}" if only_users else ""))
 
     session = requests.Session()
     login(session, os.environ["CNF_USER"], os.environ["CNF_PASS"])
@@ -141,8 +144,12 @@ def main():
     sections = select_options(form, "Section", "section")
     if not users or not sections:
         sys.exit("User/Section তালিকা পাওয়া যায়নি (লগইন ব্যর্থ হতে পারে!)")
+
     if only_users:
         users = [(uid, lbl) for uid, lbl in users if lbl.lower() in only_users or uid.lower() in only_users]
+        if not users:
+            sys.exit(f"ONLY_USERS ({', '.join(only_users)}) dropdown-এ পাওয়া যায়নি")
+
     log(f"পাওয়া গেছে: {len(users)} জন User, {len(sections)} টি Section")
 
     sheet = open_sheet()
